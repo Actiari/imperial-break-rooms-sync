@@ -22,6 +22,7 @@ export async function requestJson(url,init={},options={}){
   }
   throw new Error('Upstream connection failed');
 }
+const leagues=['CARBONITE','BRONZIUM','CHROMIUM','AURODIUM','KYBER'];
 export function rosterSnapshot(raw,profiles,now=Date.now()){
   const guild=raw.guild??raw,profile=guild.profile;
   if(profile?.id!==gameGuildId||!Array.isArray(guild.member)||guild.member.length!==Number(profile.memberCount)||guild.member.length<1||guild.member.length>50)throw new Error('Incomplete guild profile');
@@ -29,7 +30,7 @@ export function rosterSnapshot(raw,profiles,now=Date.now()){
     const p=profiles.get(m.playerId)??m;
     if(p.playerId!==m.playerId||!/^\d{9}$/.test(String(p.allyCode)))throw new Error('Player identity unavailable');
     const joined=Number(m.guildJoinTime),active=Number(m.lastActivityTime);
-    return {playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null};
+    return {playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null,portrait:/^PLAYERPORTRAIT_[A-Z0-9_]{1,80}$/.test(String(m.playerPortrait??''))?m.playerPortrait:null,league:leagues.includes(m.leagueId)?m.leagueId:null};
   });
   return {guildId:profile.id,memberCount:members.length,fetchedAt:now,members,source:{ticketResetAt:(()=>{const value=Number(guild.nextChallengesRefresh??guild.nextChallengeRefresh);return Number.isFinite(value)&&value>0?(value<1e12?value*1000:value):null;})(),recentRaidResult:guild.recentRaidResult??[],recentTerritoryWarResult:guild.recentTerritoryWarResult??[],guildEventTracker:profile.guildEventTracker??[],memberActivity:guild.member.map(m=>({playerId:m.playerId,memberContribution:m.memberContribution??[],seasonStatus:m.seasonStatus??[]}))}};
 }
@@ -61,3 +62,4 @@ export async function main(){
   }finally{if(started)spawnSync('docker',['rm','-f','swgoh-comlink'],{stdio:'ignore',timeout:15000});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error.message);process.exitCode=1;});
+
