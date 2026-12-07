@@ -23,14 +23,15 @@ export async function requestJson(url,init={},options={}){
   throw new Error('Upstream connection failed');
 }
 const leagues=['CARBONITE','BRONZIUM','CHROMIUM','AURODIUM','KYBER'];
-export function rosterSnapshot(raw,profiles,now=Date.now()){
+export function rosterSnapshot(raw,profiles,now=Date.now(),glUnits=new Set()){
   const guild=raw.guild??raw,profile=guild.profile;
   if(profile?.id!==gameGuildId||!Array.isArray(guild.member)||guild.member.length!==Number(profile.memberCount)||guild.member.length<1||guild.member.length>50)throw new Error('Incomplete guild profile');
   const members=guild.member.map(m=>{
     const p=profiles.get(m.playerId)??m;
     if(p.playerId!==m.playerId||!/^\d{9}$/.test(String(p.allyCode)))throw new Error('Player identity unavailable');
     const joined=Number(m.guildJoinTime),active=Number(m.lastActivityTime);
-    return {playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null,portrait:/^PLAYERPORTRAIT_[A-Z0-9_]{1,80}$/.test(String(m.playerPortrait??''))?m.playerPortrait:null,league:leagues.includes(m.leagueId)?m.leagueId:null};
+    const owned=Array.isArray(p.rosterUnit)?[...new Set(p.rosterUnit.map(u=>String(u?.definitionId??'').split(':')[0]).filter(id=>glUnits.has(id)))]:null;
+    return {...(owned?{gls:owned}:{}),playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null,portrait:/^PLAYERPORTRAIT_[A-Z0-9_]{1,80}$/.test(String(m.playerPortrait??''))?m.playerPortrait:null,league:leagues.includes(m.leagueId)?m.leagueId:null};
   });
   return {guildId:profile.id,memberCount:members.length,fetchedAt:now,members,source:{ticketResetAt:(()=>{const value=Number(guild.nextChallengesRefresh??guild.nextChallengeRefresh);return Number.isFinite(value)&&value>0?(value<1e12?value*1000:value):null;})(),recentRaidResult:guild.recentRaidResult??[],recentTerritoryWarResult:guild.recentTerritoryWarResult??[],guildEventTracker:profile.guildEventTracker??[],memberActivity:guild.member.map(m=>({playerId:m.playerId,memberContribution:m.memberContribution??[],seasonStatus:m.seasonStatus??[]}))}};
 }
@@ -55,6 +56,16 @@ export async function extractArt(names,{assetVersion,fetchAsset,send}){
   }
   return {saved,missing};
 }
+// Galactic Legend unit IDs: the tracker's list plus any the swgoh-utils game-data unit list tags as Galactic Legends.
+const unitId=/^[A-Z0-9_]{2,40}$/;
+export async function galacticLegends(fromTracker,fetcher=fetch){
+  const ids=new Set((Array.isArray(fromTracker)?fromTracker:[]).filter(id=>typeof id==='string'&&unitId.test(id)));
+  try{
+    const r=await fetcher('https://raw.githubusercontent.com/swgoh-utils/gamedata/main/units.json.br',{signal:AbortSignal.timeout(30000)});
+    if(r.ok){const {brotliDecompressSync}=await import('node:zlib');const units=JSON.parse(brotliDecompressSync(Buffer.from(await r.arrayBuffer())).toString()).data??[];for(const u of units)if(Array.isArray(u?.categoryId)&&u.categoryId.includes('galactic_legend')&&unitId.test(String(u.baseId)))ids.add(u.baseId);}
+  }catch{}
+  return ids;
+}
 async function comlink(endpoint,payload){
   return requestJson('http://127.0.0.1:3500/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({payload,enums:false})},{timeoutMs:45000});
 }
@@ -70,8 +81,8 @@ export async function main(){
     const raw=await comlink('guild',{guildId:work.guildId,includeRecentGuildActivityInfo:true}),guild=raw.guild??raw;
     if(guild.profile?.id!==work.guildId||!Array.isArray(guild.member)||guild.member.length>50)throw new Error('Unexpected guild response');
     const profiles=new Map();let cursor=0;
-    await Promise.all(Array.from({length:3},async()=>{while(cursor<guild.member.length){const m=guild.member[cursor++];if(m.allyCode){profiles.set(m.playerId,m);continue;}const rawPlayer=await comlink('player',{playerId:m.playerId}),p=rawPlayer.player??rawPlayer;profiles.set(m.playerId,p);await sleep(150);}}));
-    const snapshot=rosterSnapshot(raw,profiles);await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
+    await Promise.all(Array.from({length:3},async()=>{while(cursor<guild.member.length){const m=guild.member[cursor++];const rawPlayer=await comlink('player',{playerId:m.playerId}),p=rawPlayer.player??rawPlayer;profiles.set(m.playerId,p);await sleep(150);}}));
+    const snapshot=rosterSnapshot(raw,profiles,Date.now(),await galacticLegends(work.gls));await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
     if(Array.isArray(work.art)&&work.art.length){
       let extractor=false;
       try{
