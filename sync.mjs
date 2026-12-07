@@ -41,6 +41,20 @@ async function idToken(){
 async function tracker(path,body){
   const token=await idToken();return requestJson(origin+'/api/sync/'+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)},{attempts:path==='claim'?1:3,timeoutMs:30000});
 }
+const artName=/^vanity_[a-z0-9_]{1,80}$/;
+const png=bytes=>bytes.length>8&&bytes.length<=300000&&bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47;
+// Portrait and frame images the site is missing, extracted from the game's own asset files with the swgoh-utils
+// asset extractor. Failures here never fail the guild sync; the site asks again on a later run.
+export async function extractArt(names,{assetVersion,fetchAsset,send}){
+  let saved=0,missing=0;
+  for(const icon of names.filter(n=>artName.test(n)).slice(0,60)){
+    let bytes=null;
+    try{bytes=await fetchAsset(icon,assetVersion);}catch{}
+    if(bytes&&png(bytes)){await send({icon,png:Buffer.from(bytes).toString('base64')});saved++;}
+    else{await send({icon,failed:true});missing++;}
+  }
+  return {saved,missing};
+}
 async function comlink(endpoint,payload){
   return requestJson('http://127.0.0.1:3500/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({payload,enums:false})},{timeoutMs:45000});
 }
@@ -58,6 +72,19 @@ export async function main(){
     const profiles=new Map();let cursor=0;
     await Promise.all(Array.from({length:3},async()=>{while(cursor<guild.member.length){const m=guild.member[cursor++];if(m.allyCode){profiles.set(m.playerId,m);continue;}const rawPlayer=await comlink('player',{playerId:m.playerId}),p=rawPlayer.player??rawPlayer;profiles.set(m.playerId,p);await sleep(150);}}));
     const snapshot=rosterSnapshot(raw,profiles);await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
+    if(Array.isArray(work.art)&&work.art.length){
+      let extractor=false;
+      try{
+        const meta=await comlink('metadata',{}),assetVersion=Number(meta.assetVersion);
+        if(!Number.isInteger(assetVersion)||assetVersion<=0)throw new Error('Asset version unavailable');
+        const run=spawnSync('docker',['run','-d','--name','swgoh-ae2','-p','127.0.0.1:3200:8080','ghcr.io/swgoh-utils/swgoh-ae2:latest'],{stdio:'pipe',timeout:240000});if(run.status!==0)throw new Error('Asset extractor startup failed');extractor=true;
+        let up=false;for(let i=0;i<40;i++){try{const r=await fetch('http://127.0.0.1:3200/swagger/index.html',{signal:AbortSignal.timeout(3000)});if(r.status<500){up=true;break;}}catch{}await sleep(3000);}if(!up)throw new Error('Asset extractor startup timed out');
+        const fetchAsset=async(icon,version)=>{const r=await fetch('http://127.0.0.1:3200/Asset/single?assetName='+encodeURIComponent(icon)+'&version='+version,{signal:AbortSignal.timeout(60000)});return r.ok?new Uint8Array(await r.arrayBuffer()):null;};
+        const result=await extractArt(work.art,{assetVersion,fetchAsset,send:body=>tracker('art',body)});
+        console.log('Portrait art: '+result.saved+' saved, '+result.missing+' not found');
+      }catch(error){console.log('Portrait art skipped: '+error.message);}
+      finally{if(extractor)spawnSync('docker',['rm','-f','swgoh-ae2'],{stdio:'ignore',timeout:15000});}
+    }
   }catch(error){try{await tracker('complete',{lease:work.lease,failed:true});}catch{}throw error;
   }finally{if(started)spawnSync('docker',['rm','-f','swgoh-comlink'],{stdio:'ignore',timeout:15000});}
 }
