@@ -42,7 +42,7 @@ async function idToken(){
 async function tracker(path,body){
   const token=await idToken();return requestJson(origin+'/api/sync/'+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)},{attempts:path==='claim'?1:3,timeoutMs:30000});
 }
-const artName=/^vanity_[a-z0-9_]{1,80}$/;
+const artName=/^(vanity|charui)_[a-z0-9_]{1,80}$/;
 const png=bytes=>bytes.length>8&&bytes.length<=300000&&bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47;
 // Portrait and frame images the site is missing, extracted from the game's own asset files with the swgoh-utils
 // asset extractor. Failures here never fail the guild sync; the site asks again on a later run.
@@ -59,12 +59,12 @@ export async function extractArt(names,{assetVersion,fetchAsset,send}){
 // Galactic Legend unit IDs: the tracker's list plus any the swgoh-utils game-data unit list tags as Galactic Legends.
 const unitId=/^[A-Z0-9_]{2,40}$/;
 export async function galacticLegends(fromTracker,fetcher=fetch){
-  const ids=new Set((Array.isArray(fromTracker)?fromTracker:[]).filter(id=>typeof id==='string'&&unitId.test(id)));
+  const ids=new Set((Array.isArray(fromTracker)?fromTracker:[]).filter(id=>typeof id==='string'&&unitId.test(id))),icons={};
   try{
     const r=await fetcher('https://raw.githubusercontent.com/swgoh-utils/gamedata/main/units.json.br',{signal:AbortSignal.timeout(30000)});
-    if(r.ok){const {brotliDecompressSync}=await import('node:zlib');const units=JSON.parse(brotliDecompressSync(Buffer.from(await r.arrayBuffer())).toString()).data??[];for(const u of units)if(Array.isArray(u?.categoryId)&&u.categoryId.includes('galactic_legend')&&unitId.test(String(u.baseId)))ids.add(u.baseId);}
+    if(r.ok){const {brotliDecompressSync}=await import('node:zlib');const units=JSON.parse(brotliDecompressSync(Buffer.from(await r.arrayBuffer())).toString()).data??[];for(const u of units)if(Array.isArray(u?.categoryId)&&u.categoryId.includes('galactic_legend')&&unitId.test(String(u.baseId))){ids.add(u.baseId);const i=/^tex\.(charui_[a-z0-9_]{1,80})$/.exec(String(u.thumbnailName??''))?.[1];if(i&&(u.forceAlignment===2||u.forceAlignment===3))icons[u.baseId]={i,s:u.forceAlignment};}}
   }catch{}
-  return ids;
+  return Object.assign(ids,{icons});
 }
 async function comlink(endpoint,payload){
   return requestJson('http://127.0.0.1:3500/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({payload,enums:false})},{timeoutMs:45000});
@@ -82,7 +82,7 @@ export async function main(){
     if(guild.profile?.id!==work.guildId||!Array.isArray(guild.member)||guild.member.length>50)throw new Error('Unexpected guild response');
     const profiles=new Map();let cursor=0;
     await Promise.all(Array.from({length:3},async()=>{while(cursor<guild.member.length){const m=guild.member[cursor++];const rawPlayer=await comlink('player',{playerId:m.playerId}),p=rawPlayer.player??rawPlayer;profiles.set(m.playerId,p);await sleep(150);}}));
-    const snapshot=rosterSnapshot(raw,profiles,Date.now(),await galacticLegends(work.gls));await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
+    const legends=await galacticLegends(work.gls),snapshot={...rosterSnapshot(raw,profiles,Date.now(),legends),glIcons:legends.icons};await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
     if(Array.isArray(work.art)&&work.art.length){
       let extractor=false;
       try{
