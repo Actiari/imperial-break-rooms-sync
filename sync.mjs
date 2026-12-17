@@ -23,7 +23,19 @@ export async function requestJson(url,init={},options={}){
   throw new Error('Upstream connection failed');
 }
 const leagues=['CARBONITE','BRONZIUM','CHROMIUM','AURODIUM','KYBER'];
-export function rosterSnapshot(raw,profiles,now=Date.now(),glUnits=new Set()){
+// Raid units the tracker asked for, as [stars, gear, relic, zeta bits]. Units the player has not unlocked are left out.
+// The game stores relic tiers two higher than shown (1 is locked, 2 is relic 0) and skill tiers as an index into the skill's upgrade list.
+export function raidUnits(roster,wanted){
+  if(!Array.isArray(roster)||!wanted||typeof wanted!=='object')return null;
+  const units={};
+  for(const u of roster){
+    const id=String(u?.definitionId??'').split(':')[0];if(!Object.hasOwn(wanted,id))continue;
+    const tiers=new Map((u.skill??[]).map(s=>[s.id,Number(s.tier)]));
+    units[id]=[Number(u.currentRarity)||0,Number(u.currentTier)||0,Math.max(0,(Number(u.relic?.currentTier)||0)-2),wanted[id].reduce((bits,[skill,tier],i)=>tiers.get(skill)>=tier?bits|1<<i:bits,0)];
+  }
+  return units;
+}
+export function rosterSnapshot(raw,profiles,now=Date.now(),glUnits=new Set(),wantedRaid=null){
   const guild=raw.guild??raw,profile=guild.profile;
   if(profile?.id!==gameGuildId||!Array.isArray(guild.member)||guild.member.length!==Number(profile.memberCount)||guild.member.length<1||guild.member.length>50)throw new Error('Incomplete guild profile');
   const members=guild.member.map(m=>{
@@ -31,7 +43,8 @@ export function rosterSnapshot(raw,profiles,now=Date.now(),glUnits=new Set()){
     if(p.playerId!==m.playerId||!/^\d{9}$/.test(String(p.allyCode)))throw new Error('Player identity unavailable');
     const joined=Number(m.guildJoinTime),active=Number(m.lastActivityTime);
     const owned=Array.isArray(p.rosterUnit)?[...new Set(p.rosterUnit.map(u=>String(u?.definitionId??'').split(':')[0]).filter(id=>glUnits.has(id)))]:null;
-    return {...(owned?{gls:owned}:{}),playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null,portrait:/^PLAYERPORTRAIT_[A-Z0-9_]{1,80}$/.test(String(m.playerPortrait??''))?m.playerPortrait:null,league:leagues.includes(m.leagueId)?m.leagueId:null};
+    const raid=raidUnits(p.rosterUnit,wantedRaid);
+    return {...(owned?{gls:owned}:{}),...(raid?{raid}:{}),playerId:m.playerId,name:m.playerName,allyCode:String(p.allyCode),gp:Number(m.galacticPower),joined:joined>0?new Date(joined*1000).toISOString().slice(0,10):null,lastActive:active>0?new Date(active).toISOString():null,portrait:/^PLAYERPORTRAIT_[A-Z0-9_]{1,80}$/.test(String(m.playerPortrait??''))?m.playerPortrait:null,league:leagues.includes(m.leagueId)?m.leagueId:null};
   });
   return {guildId:profile.id,memberCount:members.length,fetchedAt:now,members,source:{ticketResetAt:(()=>{const value=Number(guild.nextChallengesRefresh??guild.nextChallengeRefresh);return Number.isFinite(value)&&value>0?(value<1e12?value*1000:value):null;})(),recentRaidResult:guild.recentRaidResult??[],recentTerritoryWarResult:guild.recentTerritoryWarResult??[],guildEventTracker:profile.guildEventTracker??[],memberActivity:guild.member.map(m=>({playerId:m.playerId,memberContribution:m.memberContribution??[],seasonStatus:m.seasonStatus??[]}))}};
 }
@@ -82,7 +95,7 @@ export async function main(){
     if(guild.profile?.id!==work.guildId||!Array.isArray(guild.member)||guild.member.length>50)throw new Error('Unexpected guild response');
     const profiles=new Map();let cursor=0;
     await Promise.all(Array.from({length:3},async()=>{while(cursor<guild.member.length){const m=guild.member[cursor++];const rawPlayer=await comlink('player',{playerId:m.playerId}),p=rawPlayer.player??rawPlayer;profiles.set(m.playerId,p);await sleep(150);}}));
-    const legends=await galacticLegends(work.gls),snapshot={...rosterSnapshot(raw,profiles,Date.now(),legends),glIcons:legends.icons};await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
+    const legends=await galacticLegends(work.gls),snapshot={...rosterSnapshot(raw,profiles,Date.now(),legends,work.raidUnits),glIcons:legends.icons};await tracker('complete',{lease:work.lease,snapshot});console.log('Guild update completed. Members: '+snapshot.memberCount);
     if(Array.isArray(work.art)&&work.art.length){
       let extractor=false;
       try{
